@@ -1,0 +1,21 @@
+name: VillagerControl
+version: '1.1.0'
+main: cn.minekuai.villagercontrol.VillagerControlPlugin
+api-version: '1.21'
+description: 精确控制交易村民 AI、补货和繁殖区密度
+author: ZERO
+softdepend:
+  - Citizens
+
+commands:
+  villagercontrol:
+    description: 村民性能控制管理命令
+    usage: /villagercontrol help
+    aliases:
+      - vlimit
+    permission: villagercontrol.admin
+
+permissions:
+  villagercontrol.admin:
+    description: 允许管理村民性能控制插件
+    default: op

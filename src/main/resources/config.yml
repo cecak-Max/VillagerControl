@@ -1,0 +1,71 @@
+# VillagerControl 1.1.0
+# 修改后使用 /vlimit reload。不要使用 PlugMan 等插件热卸载本插件。
+
+# 只在这些世界处理普通村民。Citizens NPC 永远豁免。
+enabled-worlds:
+  - world
+  - bigworld
+  - plotworld
+  - redstone_world
+
+limits:
+  # 只计算水平距离，Y 高度不限，防止上下堆叠绕过限制。
+  horizontal-radius: 48.0
+  max-total-villagers: 24
+  max-active-ai-villagers: 6
+
+  # 只拦截玩家可制造的新增来源，不影响新区块自然生成的村庄，
+  # 也不拦截 CUSTOM，避免 Citizens 或其他 NPC 插件被误伤。
+  blocked-spawn-reasons:
+    - BREEDING
+    - CURED
+    - SPAWNER_EGG
+    - DISPENSE_EGG
+
+  # 防止村民通过传送门或插件传送进入已经满员的交易所。
+  block-teleports-into-full-area: true
+
+freeze:
+  enabled: true
+  freeze-after-first-trade: true
+  disable-ai: true
+  disable-awareness: true
+  disable-collision: true
+  # 默认保留物理移动：村民仍可被水流、气泡柱、重力和活塞装置带动，
+  # 但 disable-awareness 仍会关闭普通寻路。旧配置没有这一项时也默认开启。
+  preserve-physical-movement: true
+  # 定期修正被其他插件重新打开的状态，只扫描已加载区块。
+  scan-interval-seconds: 300
+
+priority:
+  # 每个 48 格范围内，只让年龄最老的村民保留完整 AI；其余只保留物理移动。
+  enabled: true
+  # 同一位置的重复变化会合并；不同位置独立排队，避免区块边缘的交易所漏算。
+  rebalance-delay-ticks: 10
+  # 每次调度最多重算的局部交易所数量，不扫描全服。
+  max-rebalances-per-dispatch: 4
+
+restock:
+  enabled: true
+  # 玩家把交易用完后会立即进入检查队列；区块加载和5分钟扫描会补漏。
+  max-restocks-per-minecraft-day: 2
+  skip-while-player-is-trading: true
+  # 原版村民工作时间，世界时间范围为 0-23999；短于 1200 Tick 的窗口会自动扩展。
+  work-time-start: 2000
+  work-time-end: 9000
+  # 没有工作站或未能补货时，60 秒后重新冻结，5 分钟后再试。
+  wake-timeout-seconds: 60
+  retry-cooldown-seconds: 300
+  # 防止大型交易所同时唤醒太多村民。
+  max-simultaneously-awake: 4
+
+notifications:
+  enabled: true
+  nearby-player-radius: 32.0
+  cooldown-seconds: 10
+
+messages:
+  prefix: '&8[&6村民限制&8] &r'
+  total-limit: '&e附近 &f%radius% &e格内已有 &c%total%/%max_total% &e只村民，本次新增已阻止。'
+  active-limit: '&e附近已有 &c%active%/%max_active% &e只正常 AI 村民。请先与需要保留的村民交易，系统冻结后才能继续繁殖。'
+  teleport-limit: '&e目标交易所已满，村民传送已阻止。'
