@@ -1,0 +1,22 @@
+# Maven build output
+/target/
+*.class
+
+# IDE and editor files
+.idea/
+*.iml
+.classpath
+.project
+.settings/
+.vscode/
+
+# Local server and runtime data
+/plugins/
+/run/
+/server/
+logs/
+*.log
+
+# Operating-system files
+.DS_Store
+Thumbs.db
