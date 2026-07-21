@@ -1,0 +1,110 @@
+package cn.minekuai.villagercontrol;
+
+import java.util.Objects;
+import org.bukkit.command.PluginCommand;
+import org.bukkit.plugin.java.JavaPlugin;
+import org.bukkit.scheduler.BukkitTask;
+
+public final class VillagerControlPlugin extends JavaPlugin {
+    private ControlSettings settings;
+    private VillagerManager manager;
+    private BukkitTask scanTask;
+    private BukkitTask priorityTask;
+    private BukkitTask restockTask;
+
+    @Override
+    public void onEnable() {
+        saveDefaultConfig();
+        settings = ControlSettings.load(this);
+        manager = new VillagerManager(this, settings);
+
+        VillagerListener listener = new VillagerListener(this, manager);
+        getServer().getPluginManager().registerEvents(listener, this);
+
+        VillagerControlCommand commandHandler = new VillagerControlCommand(this, manager);
+        PluginCommand command = Objects.requireNonNull(
+                getCommand("villagercontrol"),
+                "villagercontrol command is missing from plugin.yml"
+        );
+        command.setExecutor(commandHandler);
+        command.setTabCompleter(commandHandler);
+
+        scheduleTasks();
+        getLogger().info("VillagerControl enabled for worlds: " + String.join(", ", settings.enabledWorlds()));
+        getLogger().info("Limits: radius=" + settings.radius()
+                + ", total=" + settings.maxTotal()
+                + ", activeAI=" + settings.maxActive());
+    }
+
+    @Override
+    public void onDisable() {
+        cancelTasks();
+        if (manager != null) {
+            int restored = manager.restoreAllLoadedForShutdown();
+            getLogger().info("Restored " + restored + " loaded villagers managed by VillagerControl.");
+        }
+    }
+
+    VillagerManager.ScanResult reloadPluginSettings() {
+        reloadConfig();
+        ControlSettings next = ControlSettings.load(this);
+        manager.updateSettings(next);
+        settings = next;
+        scheduleTasks();
+        return manager.scanLoaded();
+    }
+
+    private void scheduleTasks() {
+        cancelTasks();
+        scanTask = getServer().getScheduler().runTaskTimer(
+                this,
+                () -> {
+                    VillagerManager.ScanResult result = manager.scanLoaded();
+                    if (result.newlyFrozen() > 0) {
+                        getLogger().info("Scan froze " + result.newlyFrozen() + " newly traded villagers.");
+                    }
+                },
+                20L,
+                settings.scanIntervalTicks()
+        );
+
+        if (settings.agePriorityEnabled()) {
+            priorityTask = getServer().getScheduler().runTaskTimer(
+                    this,
+                    manager::tickPriorityDispatcher,
+                    10L,
+                    10L
+            );
+        }
+
+        if (settings.restockEnabled() && settings.maxRestocksPerDay() > 0) {
+            restockTask = getServer().getScheduler().runTaskTimer(
+                    this,
+                    () -> {
+                        VillagerManager.RestockTickResult result = manager.tickRestockDispatcher();
+                        if (result.awakened() > 0 || result.closed() > 0) {
+                            getLogger().fine("Restock AI leases: awakened="
+                                    + result.awakened() + ", closed=" + result.closed());
+                        }
+                    },
+                    20L,
+                    20L
+            );
+        }
+    }
+
+    private void cancelTasks() {
+        if (scanTask != null) {
+            scanTask.cancel();
+            scanTask = null;
+        }
+        if (priorityTask != null) {
+            priorityTask.cancel();
+            priorityTask = null;
+        }
+        if (restockTask != null) {
+            restockTask.cancel();
+            restockTask = null;
+        }
+    }
+}
