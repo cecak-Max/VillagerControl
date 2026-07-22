@@ -28,6 +28,12 @@ record ControlSettings(
         boolean agePriorityEnabled,
         long priorityRebalanceDelayMillis,
         int maxPriorityRebalancesPerDispatch,
+        boolean professionQueueEnabled,
+        boolean freezeUnassignedBabies,
+        int maxSeekingProfessionPerArea,
+        int maxSeekingProfessionGlobal,
+        long professionSeekTimeoutMillis,
+        long professionRetryCooldownMillis,
         boolean restockEnabled,
         int maxRestocksPerDay,
         boolean skipRestockWhileTrading,
@@ -109,6 +115,34 @@ record ControlSettings(
                 1,
                 32,
                 "priority.max-rebalances-per-dispatch",
+                logger
+        );
+        int maxSeekingPerArea = clamp(
+                config.getInt("profession-queue.max-simultaneously-seeking-per-area", 2),
+                1,
+                maxActive,
+                "profession-queue.max-simultaneously-seeking-per-area",
+                logger
+        );
+        int maxSeekingGlobal = clamp(
+                config.getInt("profession-queue.max-simultaneously-seeking-global", 8),
+                1,
+                128,
+                "profession-queue.max-simultaneously-seeking-global",
+                logger
+        );
+        long professionSeekTimeoutSeconds = clamp(
+                config.getLong("profession-queue.seek-timeout-seconds", 20L),
+                5L,
+                120L,
+                "profession-queue.seek-timeout-seconds",
+                logger
+        );
+        long professionRetryCooldownSeconds = clamp(
+                config.getLong("profession-queue.retry-cooldown-seconds", 10L),
+                1L,
+                300L,
+                "profession-queue.retry-cooldown-seconds",
                 logger
         );
         int maxRestocks = clamp(
@@ -196,6 +230,12 @@ record ControlSettings(
                 config.getBoolean("priority.enabled", true),
                 priorityDelayTicks * 50L,
                 maxPriorityRebalances,
+                config.getBoolean("profession-queue.enabled", true),
+                config.getBoolean("profession-queue.freeze-babies", true),
+                maxSeekingPerArea,
+                maxSeekingGlobal,
+                professionSeekTimeoutSeconds * 1000L,
+                professionRetryCooldownSeconds * 1000L,
                 config.getBoolean("restock.enabled", true),
                 maxRestocks,
                 config.getBoolean("restock.skip-while-player-is-trading", true),

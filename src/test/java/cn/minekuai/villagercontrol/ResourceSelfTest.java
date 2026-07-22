@@ -18,7 +18,7 @@ public final class ResourceSelfTest {
         Map<String, Object> config = load(resources.resolve("config.yml"));
 
         require("VillagerControl".equals(plugin.get("name")), "plugin name");
-        require("1.2.0".equals(plugin.get("version")), "plugin version");
+        require("1.3.0".equals(plugin.get("version")), "plugin version");
         require("cn.minekuai.villagercontrol.VillagerControlPlugin".equals(plugin.get("main")), "main class");
         require(plugin.containsKey("commands"), "commands section");
 
@@ -43,6 +43,18 @@ public final class ResourceSelfTest {
         require(Boolean.TRUE.equals(priority.get("enabled")), "age priority enabled");
         require(number(priority.get("rebalance-delay-ticks")).intValue() == 10, "priority debounce");
         require(number(priority.get("max-rebalances-per-dispatch")).intValue() == 4, "priority work cap");
+
+        Map<?, ?> professionQueue = requireMap(config.get("profession-queue"), "profession queue section");
+        require(Boolean.TRUE.equals(professionQueue.get("enabled")), "profession queue enabled");
+        require(Boolean.TRUE.equals(professionQueue.get("freeze-babies")), "profession queue freezes babies");
+        require(number(professionQueue.get("max-simultaneously-seeking-per-area")).intValue() == 2,
+                "two local job seekers");
+        require(number(professionQueue.get("max-simultaneously-seeking-global")).intValue() == 8,
+                "eight global job seekers");
+        require(number(professionQueue.get("seek-timeout-seconds")).intValue() == 20,
+                "twenty second job lease");
+        require(number(professionQueue.get("retry-cooldown-seconds")).intValue() == 10,
+                "ten second job retry");
 
         Map<?, ?> restock = requireMap(config.get("restock"), "restock section");
         require(number(restock.get("max-restocks-per-minecraft-day")).intValue() == 2, "two daily restocks");

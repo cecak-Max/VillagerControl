@@ -31,6 +31,19 @@ final class VillagerManager {
     private static final long RESTOCK_DAILY_LIMIT_BACKOFF_MILLIS = 60_000L;
     private static final int RESTOCK_QUEUE_COMPACTION_ALLOWANCE = 256;
     private static final int PRIORITY_QUEUE_COMPACTION_ALLOWANCE = 64;
+    private static final int MAX_PROFESSION_QUEUE_CHECKS_PER_DISPATCH = 16;
+    private static final int MAX_PROFESSION_QUEUE_POLLS_PER_DISPATCH = 128;
+    private static final int MAX_LIFECYCLE_CHECKS_PER_DISPATCH = 16;
+    private static final int MAX_LIFECYCLE_QUEUE_POLLS_PER_DISPATCH = 128;
+    private static final int MAX_MATURITY_CHECKS_PER_DISPATCH = 16;
+    private static final int MAX_MATURITY_QUEUE_POLLS_PER_DISPATCH = 128;
+    private static final int PROFESSION_QUEUE_COMPACTION_ALLOWANCE = 128;
+    private static final int LIFECYCLE_QUEUE_COMPACTION_ALLOWANCE = 256;
+    private static final long MAX_MATURITY_RECHECK_MILLIS = 60_000L;
+    private static final long PROFESSION_DISPATCH_SLOT_MILLIS = 500L;
+    private static final byte UNASSIGNED_JUVENILE = 1;
+    private static final byte UNASSIGNED_WAITING = 2;
+    private static final byte UNASSIGNED_SEEKING = 3;
 
     private final VillagerControlPlugin plugin;
     private final CitizensHook citizens;
@@ -47,6 +60,15 @@ final class VillagerManager {
     private final NamespacedKey restockObservedDayKey;
     private final NamespacedKey ageRankKey;
     private final NamespacedKey priorityActiveKey;
+    private final NamespacedKey unassignedStateKey;
+    private final NamespacedKey unassignedOriginalAiKey;
+    private final NamespacedKey unassignedOriginalAwareKey;
+    private final NamespacedKey unassignedOriginalCollidableKey;
+    private final NamespacedKey unassignedExpectedAiKey;
+    private final NamespacedKey unassignedExpectedAwareKey;
+    private final NamespacedKey unassignedExpectedCollidableKey;
+    private final NamespacedKey unassignedSeekDeadlineKey;
+    private final NamespacedKey unassignedRetryAfterKey;
     private final Map<String, Long> notificationCooldowns = new HashMap<>();
     private final Map<UUID, RestockWakeSession> restockWakes = new HashMap<>();
     private final PriorityQueue<RestockQueueEntry> restockQueue = new PriorityQueue<>(
@@ -59,11 +81,34 @@ final class VillagerManager {
                     .thenComparingLong(PriorityRebalanceEntry::sequence)
     );
     private final Map<String, PriorityRebalanceEntry> queuedPriorityRebalances = new HashMap<>();
+    private final Map<UUID, ProfessionSeekSession> professionSeeks = new HashMap<>();
+    private final PriorityQueue<ProfessionQueueEntry> professionQueue = new PriorityQueue<>(
+            Comparator.comparingLong(ProfessionQueueEntry::eligibleAtMillis)
+                    .thenComparingLong(ProfessionQueueEntry::ageRankMillis)
+                    .thenComparing(entry -> entry.entityId().toString())
+                    .thenComparingLong(ProfessionQueueEntry::sequence)
+    );
+    private final Map<UUID, ProfessionQueueEntry> queuedProfessionSeekers = new HashMap<>();
+    private final PriorityQueue<MaturityQueueEntry> maturityQueue = new PriorityQueue<>(
+            Comparator.comparingLong(MaturityQueueEntry::eligibleAtMillis)
+                    .thenComparingLong(MaturityQueueEntry::sequence)
+    );
+    private final Map<UUID, MaturityQueueEntry> queuedMaturities = new HashMap<>();
+    private final PriorityQueue<LifecycleQueueEntry> lifecycleQueue = new PriorityQueue<>(
+            Comparator.comparingLong(LifecycleQueueEntry::eligibleAtMillis)
+                    .thenComparingLong(LifecycleQueueEntry::ageRankMillis)
+                    .thenComparing(entry -> entry.entityId().toString())
+                    .thenComparingLong(LifecycleQueueEntry::sequence)
+    );
+    private final Map<UUID, LifecycleQueueEntry> queuedLifecycles = new HashMap<>();
 
     private ControlSettings settings;
     private boolean paused;
     private long restockQueueSequence;
     private long priorityQueueSequence;
+    private long professionQueueSequence;
+    private long maturityQueueSequence;
+    private long lifecycleQueueSequence;
 
     VillagerManager(VillagerControlPlugin plugin, ControlSettings settings) {
         this.plugin = plugin;
@@ -82,6 +127,15 @@ final class VillagerManager {
         this.restockObservedDayKey = new NamespacedKey(plugin, "restock_observed_day");
         this.ageRankKey = new NamespacedKey(plugin, "age_rank_millis");
         this.priorityActiveKey = new NamespacedKey(plugin, "priority_active");
+        this.unassignedStateKey = new NamespacedKey(plugin, "unassigned_state");
+        this.unassignedOriginalAiKey = new NamespacedKey(plugin, "unassigned_original_ai");
+        this.unassignedOriginalAwareKey = new NamespacedKey(plugin, "unassigned_original_aware");
+        this.unassignedOriginalCollidableKey = new NamespacedKey(plugin, "unassigned_original_collidable");
+        this.unassignedExpectedAiKey = new NamespacedKey(plugin, "unassigned_expected_ai");
+        this.unassignedExpectedAwareKey = new NamespacedKey(plugin, "unassigned_expected_aware");
+        this.unassignedExpectedCollidableKey = new NamespacedKey(plugin, "unassigned_expected_collidable");
+        this.unassignedSeekDeadlineKey = new NamespacedKey(plugin, "unassigned_seek_deadline");
+        this.unassignedRetryAfterKey = new NamespacedKey(plugin, "unassigned_retry_after");
     }
 
     ControlSettings settings() {
@@ -103,17 +157,27 @@ final class VillagerManager {
     void updateSettings(ControlSettings next) {
         ControlSettings previous = settings;
         closeAllRestockWakes(false);
+        closeAllProfessionSeeks(false);
         clearPriorityQueue();
+        clearLifecycleQueue();
+        clearMaturityQueue();
+        clearProfessionQueue();
         boolean freezeShapeChanged = previous.disableAi() != next.disableAi()
                 || previous.disableAwareness() != next.disableAwareness()
                 || previous.disableCollision() != next.disableCollision()
                 || previous.preservePhysicalMovement() != next.preservePhysicalMovement()
                 || previous.freezeEnabled() != next.freezeEnabled()
                 || previous.freezeAfterFirstTrade() != next.freezeAfterFirstTrade();
+        boolean professionQueueChanged = previous.professionQueueEnabled() != next.professionQueueEnabled()
+                || previous.freezeUnassignedBabies() != next.freezeUnassignedBabies()
+                || previous.maxSeekingProfessionPerArea() != next.maxSeekingProfessionPerArea()
+                || previous.maxSeekingProfessionGlobal() != next.maxSeekingProfessionGlobal()
+                || previous.professionSeekTimeoutMillis() != next.professionSeekTimeoutMillis()
+                || previous.professionRetryCooldownMillis() != next.professionRetryCooldownMillis();
 
         for (World world : plugin.getServer().getWorlds()) {
             boolean removedWorld = previous.isWorldEnabled(world) && !next.isWorldEnabled(world);
-            if (removedWorld || freezeShapeChanged) {
+            if (removedWorld || freezeShapeChanged || professionQueueChanged) {
                 restoreWorld(world, false);
             }
         }
@@ -172,11 +236,25 @@ final class VillagerManager {
             restore(villager);
             return;
         }
-        // An unassigned villager needs normal awareness to find and claim a workstation.
+        if (!villager.isAdult()) {
+            data.remove(tradedKey);
+            if (isTrue(data, managedKey)) {
+                restoreManaged(villager, false);
+            }
+            handleUnassignedBaby(villager, System.currentTimeMillis());
+            return;
+        }
         if (villager.getProfession() == Villager.Profession.NONE) {
             data.remove(tradedKey);
-            restore(villager);
+            if (isTrue(data, managedKey)) {
+                // A legacy frozen villager that lost or never obtained a profession must be able to claim one.
+                restoreManaged(villager, false);
+            }
+            handleUnassignedAdult(villager, System.currentTimeMillis());
             return;
+        }
+        if (finishUnassignedManagement(villager)) {
+            queuePriorityRebalance(villager.getLocation());
         }
         if (isTrue(data, managedKey)) {
             ensureAgeRank(villager);
@@ -306,11 +384,200 @@ final class VillagerManager {
                 && storedDeadline == session.deadlineMillis;
     }
 
+    private void handleUnassignedBaby(Villager villager, long now) {
+        if (isUnassignedManaged(villager) && !matchesUnassignedExpectedState(villager)) {
+            finishUnassignedManagement(villager);
+            return;
+        }
+        if (!settings.professionQueueEnabled() || !settings.freezeEnabled() || !settings.freezesBehavior()) {
+            finishUnassignedManagement(villager);
+            return;
+        }
+        if (!settings.freezeUnassignedBabies()) {
+            finishUnassignedManagement(villager);
+            queueMaturityCheck(villager, now);
+            return;
+        }
+        if (settings.freezeUnassignedBabies() && beginUnassignedManagement(villager, UNASSIGNED_JUVENILE)) {
+            enforceUnassignedIdleState(villager, UNASSIGNED_JUVENILE);
+        }
+        queueMaturityCheck(villager, now);
+    }
+
+    private void handleUnassignedAdult(Villager villager, long now) {
+        if (isUnassignedManaged(villager) && !matchesUnassignedExpectedState(villager)) {
+            finishUnassignedManagement(villager);
+            return;
+        }
+        if (!settings.professionQueueEnabled() || !settings.freezeEnabled() || !settings.freezesBehavior()) {
+            finishUnassignedManagement(villager);
+            return;
+        }
+        if (!beginUnassignedManagement(villager, UNASSIGNED_WAITING)) {
+            return;
+        }
+
+        removeQueuedMaturity(villager.getUniqueId());
+        if (isActiveProfessionSeek(villager)) {
+            enforceUnassignedSeekingState(villager);
+            return;
+        }
+
+        PersistentDataContainer data = villager.getPersistentDataContainer();
+        if (data.getOrDefault(unassignedStateKey, PersistentDataType.BYTE, (byte) 0) == UNASSIGNED_SEEKING) {
+            Long deadline = data.get(unassignedSeekDeadlineKey, PersistentDataType.LONG);
+            long retryAt = deadline != null && deadline <= now
+                    ? ProfessionQueuePolicy.retryAt(now, settings.professionRetryCooldownMillis())
+                    : now;
+            suspendProfessionSeek(villager, retryAt);
+            return;
+        }
+        long retryAt = data.getOrDefault(unassignedRetryAfterKey, PersistentDataType.LONG, now);
+        data.remove(unassignedSeekDeadlineKey);
+        data.set(unassignedStateKey, PersistentDataType.BYTE, UNASSIGNED_WAITING);
+        enforceUnassignedIdleState(villager, UNASSIGNED_WAITING);
+        queueProfessionSeek(villager, Math.max(now, retryAt));
+    }
+
+    private boolean beginUnassignedManagement(Villager villager, byte initialState) {
+        PersistentDataContainer data = villager.getPersistentDataContainer();
+        if (isUnassignedManaged(villager)) {
+            return true;
+        }
+        // Do not overwrite AI disabled by Citizens or another plugin.
+        if (!villager.hasAI() || !villager.isAware()) {
+            return false;
+        }
+        ensureAgeRank(villager);
+        setBoolean(data, unassignedOriginalAiKey, villager.hasAI());
+        setBoolean(data, unassignedOriginalAwareKey, villager.isAware());
+        setBoolean(data, unassignedOriginalCollidableKey, villager.isCollidable());
+        data.set(unassignedStateKey, PersistentDataType.BYTE, initialState);
+        data.remove(unassignedSeekDeadlineKey);
+        data.remove(unassignedRetryAfterKey);
+        return true;
+    }
+
+    private void enforceUnassignedIdleState(Villager villager, byte state) {
+        PersistentDataContainer data = villager.getPersistentDataContainer();
+        if (settings.disablesAiForFreeze() && villager.hasAI()) {
+            villager.setAI(false);
+        } else if (settings.preservePhysicalMovement()
+                && !villager.hasAI()
+                && getBoolean(data, unassignedOriginalAiKey, true)) {
+            // Awareness is off, while normal entity physics still moves the villager.
+            villager.setAI(true);
+        }
+        if (settings.disableAwareness() && villager.isAware()) {
+            villager.setAware(false);
+        }
+        if (settings.disableCollision() && villager.isCollidable()) {
+            villager.setCollidable(false);
+        }
+        data.set(unassignedStateKey, PersistentDataType.BYTE, state);
+        data.remove(unassignedSeekDeadlineKey);
+        setBoolean(data, unassignedExpectedAiKey, villager.hasAI());
+        setBoolean(data, unassignedExpectedAwareKey, villager.isAware());
+        setBoolean(data, unassignedExpectedCollidableKey, villager.isCollidable());
+        professionSeeks.remove(villager.getUniqueId());
+    }
+
+    private void enforceUnassignedSeekingState(Villager villager) {
+        PersistentDataContainer data = villager.getPersistentDataContainer();
+        villager.setAI(getBoolean(data, unassignedOriginalAiKey, true));
+        villager.setAware(getBoolean(data, unassignedOriginalAwareKey, true));
+        villager.setCollidable(getBoolean(data, unassignedOriginalCollidableKey, true));
+        data.set(unassignedStateKey, PersistentDataType.BYTE, UNASSIGNED_SEEKING);
+        setBoolean(data, unassignedExpectedAiKey, villager.hasAI());
+        setBoolean(data, unassignedExpectedAwareKey, villager.isAware());
+        setBoolean(data, unassignedExpectedCollidableKey, villager.isCollidable());
+    }
+
+    private boolean isUnassignedManaged(Villager villager) {
+        Byte state = villager.getPersistentDataContainer().get(unassignedStateKey, PersistentDataType.BYTE);
+        return state != null && state >= UNASSIGNED_JUVENILE && state <= UNASSIGNED_SEEKING;
+    }
+
+    private boolean matchesUnassignedExpectedState(Villager villager) {
+        PersistentDataContainer data = villager.getPersistentDataContainer();
+        Byte state = data.get(unassignedStateKey, PersistentDataType.BYTE);
+        if (state == null) {
+            return false;
+        }
+        boolean expectedAi;
+        boolean expectedAware;
+        boolean expectedCollidable;
+        if (state == UNASSIGNED_SEEKING) {
+            expectedAi = getBoolean(data, unassignedOriginalAiKey, true);
+            expectedAware = getBoolean(data, unassignedOriginalAwareKey, true);
+            expectedCollidable = getBoolean(data, unassignedOriginalCollidableKey, true);
+        } else if (state == UNASSIGNED_JUVENILE || state == UNASSIGNED_WAITING) {
+            expectedAi = settings.disablesAiForFreeze()
+                    ? false
+                    : getBoolean(data, unassignedOriginalAiKey, true);
+            expectedAware = settings.disableAwareness()
+                    ? false
+                    : getBoolean(data, unassignedOriginalAwareKey, true);
+            expectedCollidable = settings.disableCollision()
+                    ? false
+                    : getBoolean(data, unassignedOriginalCollidableKey, true);
+        } else {
+            return false;
+        }
+        expectedAi = getBoolean(data, unassignedExpectedAiKey, expectedAi);
+        expectedAware = getBoolean(data, unassignedExpectedAwareKey, expectedAware);
+        expectedCollidable = getBoolean(data, unassignedExpectedCollidableKey, expectedCollidable);
+        return villager.hasAI() == expectedAi
+                && villager.isAware() == expectedAware
+                && villager.isCollidable() == expectedCollidable;
+    }
+
+    private boolean isActiveProfessionSeek(Villager villager) {
+        ProfessionSeekSession session = professionSeeks.get(villager.getUniqueId());
+        if (session == null || session.deadlineMillis <= System.currentTimeMillis()) {
+            return false;
+        }
+        PersistentDataContainer data = villager.getPersistentDataContainer();
+        Long storedDeadline = data.get(unassignedSeekDeadlineKey, PersistentDataType.LONG);
+        return data.getOrDefault(unassignedStateKey, PersistentDataType.BYTE, (byte) 0) == UNASSIGNED_SEEKING
+                && storedDeadline != null
+                && storedDeadline == session.deadlineMillis;
+    }
+
+    private boolean finishUnassignedManagement(Villager villager) {
+        PersistentDataContainer data = villager.getPersistentDataContainer();
+        boolean wasManaged = data.has(unassignedStateKey, PersistentDataType.BYTE);
+        if (wasManaged && matchesUnassignedExpectedState(villager)) {
+            villager.setAI(getBoolean(data, unassignedOriginalAiKey, true));
+            villager.setAware(getBoolean(data, unassignedOriginalAwareKey, true));
+            villager.setCollidable(getBoolean(data, unassignedOriginalCollidableKey, true));
+        }
+        professionSeeks.remove(villager.getUniqueId());
+        removeQueuedProfessionSeek(villager.getUniqueId());
+        removeQueuedMaturity(villager.getUniqueId());
+        data.remove(unassignedStateKey);
+        data.remove(unassignedOriginalAiKey);
+        data.remove(unassignedOriginalAwareKey);
+        data.remove(unassignedOriginalCollidableKey);
+        data.remove(unassignedExpectedAiKey);
+        data.remove(unassignedExpectedAwareKey);
+        data.remove(unassignedExpectedCollidableKey);
+        data.remove(unassignedSeekDeadlineKey);
+        data.remove(unassignedRetryAfterKey);
+        return wasManaged;
+    }
+
     boolean restore(Villager villager) {
         return restore(villager, false);
     }
 
     private boolean restore(Villager villager, boolean preserveRestockDay) {
+        boolean wasManaged = restoreManaged(villager, preserveRestockDay);
+        boolean wasUnassigned = finishUnassignedManagement(villager);
+        return wasManaged || wasUnassigned;
+    }
+
+    private boolean restoreManaged(Villager villager, boolean preserveRestockDay) {
         PersistentDataContainer data = villager.getPersistentDataContainer();
         boolean wasManaged = isTrue(data, managedKey);
         if (wasManaged) {
@@ -356,7 +623,8 @@ final class VillagerManager {
             if (!isManagedWorld(world)) {
                 if (applyFreeze) {
                     for (Villager villager : world.getEntitiesByClass(Villager.class)) {
-                        if (isTrue(villager.getPersistentDataContainer(), managedKey)) {
+                        if (isTrue(villager.getPersistentDataContainer(), managedKey)
+                                || isUnassignedManaged(villager)) {
                             restore(villager);
                         }
                     }
@@ -400,6 +668,10 @@ final class VillagerManager {
     int pauseAndRestoreAll() {
         paused = true;
         clearPriorityQueue();
+        clearLifecycleQueue();
+        clearMaturityQueue();
+        clearProfessionQueue();
+        closeAllProfessionSeeks(true);
         return restoreAllLoaded();
     }
 
@@ -484,7 +756,9 @@ final class VillagerManager {
     void recordVillagerArrival(Villager villager) {
         if (villager.isValid() && isManagedWorld(villager.getWorld()) && !isNpc(villager)) {
             ensureAgeRank(villager);
-            queuePriorityRebalance(villager.getLocation());
+            if (hasManagedOrTradedState(villager) || isActiveProfessionSeek(villager)) {
+                queuePriorityRebalance(villager.getLocation());
+            }
         }
     }
 
@@ -493,11 +767,10 @@ final class VillagerManager {
             return false;
         }
         PersistentDataContainer data = villager.getPersistentDataContainer();
-        return isTrue(data, managedKey) || isTrue(data, tradedKey) || isTraded(villager);
-    }
-
-    boolean needsArrivalProcessing(Villager villager) {
-        return villager.isValid() && hasManagedOrTradedState(villager);
+        return isTrue(data, managedKey)
+                || isTrue(data, tradedKey)
+                || isUnassignedManaged(villager)
+                || isTraded(villager);
     }
 
     void handleVillagerArrival(Villager villager) {
@@ -514,6 +787,20 @@ final class VillagerManager {
             queuePriorityRebalance(previousLocation);
         }
         processVillager(villager);
+        if (isActiveProfessionSeek(villager)) {
+            int nearbySeekers = countProfessionSeeksAround(villager.getLocation(), villager.getUniqueId());
+            VillagerPolicy.Density density = countNearby(villager.getLocation(), villager.getUniqueId());
+            if (nearbySeekers >= settings.maxSeekingProfessionPerArea()
+                    || density.active() >= settings.maxActive()) {
+                suspendProfessionSeek(
+                        villager,
+                        ProfessionQueuePolicy.retryAt(
+                                System.currentTimeMillis(),
+                                settings.professionRetryCooldownMillis()
+                        )
+                );
+            }
+        }
         if (needsReconciliation) {
             queuePriorityRebalance(villager.getLocation());
         }
@@ -531,6 +818,508 @@ final class VillagerManager {
         long inferredBirthMillis = Math.max(0L, now - Math.min(now, livedMillis));
         data.set(ageRankKey, PersistentDataType.LONG, inferredBirthMillis);
         return inferredBirthMillis;
+    }
+
+    boolean needsArrivalProcessing(Villager villager) {
+        if (!villager.isValid() || isNpc(villager)) {
+            return false;
+        }
+        PersistentDataContainer data = villager.getPersistentDataContainer();
+        boolean pluginState = isTrue(data, managedKey)
+                || isTrue(data, tradedKey)
+                || isUnassignedManaged(villager);
+        if (!isManagedWorld(villager.getWorld())) {
+            return pluginState;
+        }
+        return pluginState || !villager.isAdult() || villager.getProfession() == Villager.Profession.NONE;
+    }
+
+    void queueLifecycleProcessing(Villager villager) {
+        reconcileStaleProfessionSeek(villager);
+        if (!needsArrivalProcessing(villager)) {
+            return;
+        }
+        UUID entityId = villager.getUniqueId();
+        if (queuedLifecycles.containsKey(entityId)) {
+            return;
+        }
+        long scheduledAt = alignProfessionQueueTime(System.currentTimeMillis());
+        LifecycleQueueEntry entry = new LifecycleQueueEntry(
+                entityId,
+                scheduledAt,
+                ensureAgeRank(villager),
+                lifecycleQueueSequence++
+        );
+        queuedLifecycles.put(entityId, entry);
+        lifecycleQueue.add(entry);
+    }
+
+    private void reconcileStaleProfessionSeek(Villager villager) {
+        if (!villager.isValid() || isNpc(villager)) {
+            return;
+        }
+        PersistentDataContainer data = villager.getPersistentDataContainer();
+        if (data.getOrDefault(unassignedStateKey, PersistentDataType.BYTE, (byte) 0) != UNASSIGNED_SEEKING
+                || professionSeeks.containsKey(villager.getUniqueId())) {
+            return;
+        }
+        if (villager.getProfession() != Villager.Profession.NONE) {
+            finishUnassignedManagement(villager);
+            return;
+        }
+        if (paused
+                || !isManagedWorld(villager.getWorld())
+                || !settings.professionQueueEnabled()
+                || !settings.freezeEnabled()
+                || !settings.freezesBehavior()
+                || isTrue(data, exemptKey)
+                || !matchesUnassignedExpectedState(villager)) {
+            finishUnassignedManagement(villager);
+            return;
+        }
+        long now = System.currentTimeMillis();
+        suspendProfessionSeek(
+                villager,
+                ProfessionQueuePolicy.retryAt(now, settings.professionRetryCooldownMillis())
+        );
+    }
+
+    ProfessionTickResult tickProfessionDispatcher() {
+        int lifecycleProcessed = tickLifecycleQueue();
+        int maturityProcessed = tickMaturityQueue();
+        long now = System.currentTimeMillis();
+        int closed = tickProfessionSeekSessions(now);
+
+        if (paused || !settings.professionQueueEnabled() || !settings.freezeEnabled() || !settings.freezesBehavior()) {
+            closeAllProfessionSeeks(true);
+            clearProfessionQueue();
+            clearMaturityQueue();
+            return new ProfessionTickResult(lifecycleProcessed, maturityProcessed, 0, closed);
+        }
+
+        int started = 0;
+        int checks = 0;
+        int polls = 0;
+        compactProfessionQueueIfNeeded();
+        while (checks < MAX_PROFESSION_QUEUE_CHECKS_PER_DISPATCH
+                && polls < MAX_PROFESSION_QUEUE_POLLS_PER_DISPATCH) {
+            ProfessionQueueEntry entry = professionQueue.peek();
+            if (entry == null || entry.eligibleAtMillis > now) {
+                break;
+            }
+            professionQueue.poll();
+            polls++;
+            if (queuedProfessionSeekers.get(entry.entityId) != entry) {
+                continue;
+            }
+            queuedProfessionSeekers.remove(entry.entityId);
+            checks++;
+
+            Entity entity = plugin.getServer().getEntity(entry.entityId);
+            if (!(entity instanceof Villager villager) || !villager.isValid()) {
+                continue;
+            }
+
+            ProfessionSeekAttempt attempt = tryStartProfessionSeek(villager, now);
+            if (attempt.outcome == ProfessionSeekOutcome.STARTED) {
+                started++;
+            } else if (attempt.outcome == ProfessionSeekOutcome.RETRY) {
+                queueProfessionSeek(villager, attempt.retryAtMillis);
+            }
+        }
+        if (polls >= MAX_PROFESSION_QUEUE_POLLS_PER_DISPATCH
+                && checks < MAX_PROFESSION_QUEUE_CHECKS_PER_DISPATCH) {
+            compactProfessionQueue();
+        } else {
+            compactProfessionQueueIfNeeded();
+        }
+        return new ProfessionTickResult(lifecycleProcessed, maturityProcessed, started, closed);
+    }
+
+    private int tickLifecycleQueue() {
+        if (paused) {
+            clearLifecycleQueue();
+            return 0;
+        }
+
+        long now = System.currentTimeMillis();
+        int processed = 0;
+        int polls = 0;
+        compactLifecycleQueueIfNeeded();
+        while (processed < MAX_LIFECYCLE_CHECKS_PER_DISPATCH
+                && polls < MAX_LIFECYCLE_QUEUE_POLLS_PER_DISPATCH) {
+            LifecycleQueueEntry entry = lifecycleQueue.peek();
+            if (entry == null || entry.eligibleAtMillis > now) {
+                break;
+            }
+            lifecycleQueue.poll();
+            polls++;
+            if (queuedLifecycles.get(entry.entityId) != entry) {
+                continue;
+            }
+            queuedLifecycles.remove(entry.entityId);
+            processed++;
+
+            Entity entity = plugin.getServer().getEntity(entry.entityId);
+            if (!(entity instanceof Villager villager) || !villager.isValid() || !needsArrivalProcessing(villager)) {
+                continue;
+            }
+            recordVillagerArrival(villager);
+            processVillager(villager);
+        }
+        if (polls >= MAX_LIFECYCLE_QUEUE_POLLS_PER_DISPATCH
+                && processed < MAX_LIFECYCLE_CHECKS_PER_DISPATCH) {
+            compactLifecycleQueue();
+        } else {
+            compactLifecycleQueueIfNeeded();
+        }
+        return processed;
+    }
+
+    private int tickMaturityQueue() {
+        if (paused || !settings.professionQueueEnabled() || !settings.freezeEnabled() || !settings.freezesBehavior()) {
+            clearMaturityQueue();
+            return 0;
+        }
+
+        long now = System.currentTimeMillis();
+        int processed = 0;
+        int polls = 0;
+        compactMaturityQueueIfNeeded();
+        while (processed < MAX_MATURITY_CHECKS_PER_DISPATCH
+                && polls < MAX_MATURITY_QUEUE_POLLS_PER_DISPATCH) {
+            MaturityQueueEntry entry = maturityQueue.peek();
+            if (entry == null || entry.eligibleAtMillis > now) {
+                break;
+            }
+            maturityQueue.poll();
+            polls++;
+            if (queuedMaturities.get(entry.entityId) != entry) {
+                continue;
+            }
+            queuedMaturities.remove(entry.entityId);
+            processed++;
+
+            Entity entity = plugin.getServer().getEntity(entry.entityId);
+            if (!(entity instanceof Villager villager) || !villager.isValid()) {
+                continue;
+            }
+            if (!isManagedWorld(villager.getWorld()) || isNpc(villager)) {
+                restore(villager);
+                continue;
+            }
+            if (!villager.isAdult()) {
+                handleUnassignedBaby(villager, now);
+            } else {
+                processVillager(villager);
+            }
+        }
+        if (polls >= MAX_MATURITY_QUEUE_POLLS_PER_DISPATCH
+                && processed < MAX_MATURITY_CHECKS_PER_DISPATCH) {
+            compactMaturityQueue();
+        } else {
+            compactMaturityQueueIfNeeded();
+        }
+        return processed;
+    }
+
+    private int tickProfessionSeekSessions(long now) {
+        int closed = 0;
+        for (ProfessionSeekSession session : new ArrayList<>(professionSeeks.values())) {
+            Entity entity = plugin.getServer().getEntity(session.entityId);
+            if (!(entity instanceof Villager villager) || !villager.isValid()) {
+                professionSeeks.remove(session.entityId);
+                continue;
+            }
+            if (paused || !isManagedWorld(villager.getWorld()) || isNpc(villager)) {
+                restore(villager);
+                closed++;
+                continue;
+            }
+            if (!villager.isAdult()) {
+                handleUnassignedBaby(villager, now);
+                queuePriorityRebalance(villager.getLocation());
+                closed++;
+                continue;
+            }
+            if (villager.getProfession() != Villager.Profession.NONE) {
+                if (finishUnassignedManagement(villager)) {
+                    queuePriorityRebalance(villager.getLocation());
+                }
+                closed++;
+                continue;
+            }
+            if (isUnassignedManaged(villager) && !matchesUnassignedExpectedState(villager)) {
+                finishUnassignedManagement(villager);
+                queuePriorityRebalance(villager.getLocation());
+                closed++;
+                continue;
+            }
+            if (!isUnassignedManaged(villager) || !isActiveProfessionSeek(villager)
+                    || session.deadlineMillis <= now) {
+                suspendProfessionSeek(
+                        villager,
+                        ProfessionQueuePolicy.retryAt(now, settings.professionRetryCooldownMillis())
+                );
+                closed++;
+                continue;
+            }
+            enforceUnassignedSeekingState(villager);
+        }
+        return closed;
+    }
+
+    private ProfessionSeekAttempt tryStartProfessionSeek(Villager villager, long now) {
+        if (paused
+                || !settings.professionQueueEnabled()
+                || !settings.freezeEnabled()
+                || !settings.freezesBehavior()
+                || !villager.isValid()
+                || !isManagedWorld(villager.getWorld())
+                || isNpc(villager)
+                || isTrue(villager.getPersistentDataContainer(), exemptKey)) {
+            if (isUnassignedManaged(villager)) {
+                finishUnassignedManagement(villager);
+            }
+            return ProfessionSeekAttempt.drop();
+        }
+        if (!villager.isAdult()) {
+            handleUnassignedBaby(villager, now);
+            return ProfessionSeekAttempt.drop();
+        }
+        if (villager.getProfession() != Villager.Profession.NONE) {
+            if (finishUnassignedManagement(villager)) {
+                queuePriorityRebalance(villager.getLocation());
+            }
+            return ProfessionSeekAttempt.drop();
+        }
+        if (isUnassignedManaged(villager) && !matchesUnassignedExpectedState(villager)) {
+            finishUnassignedManagement(villager);
+            queuePriorityRebalance(villager.getLocation());
+            return ProfessionSeekAttempt.drop();
+        }
+        if (!beginUnassignedManagement(villager, UNASSIGNED_WAITING)) {
+            return ProfessionSeekAttempt.drop();
+        }
+        if (isActiveProfessionSeek(villager)) {
+            return ProfessionSeekAttempt.drop();
+        }
+
+        PersistentDataContainer data = villager.getPersistentDataContainer();
+        long retryAfter = data.getOrDefault(unassignedRetryAfterKey, PersistentDataType.LONG, 0L);
+        if (retryAfter > now) {
+            return ProfessionSeekAttempt.retryAt(retryAfter);
+        }
+
+        int localSeekers = countProfessionSeeksAround(villager.getLocation(), villager.getUniqueId());
+        ProfessionQueuePolicy.StartBlock earlyBlock = ProfessionQueuePolicy.startBlock(
+                localSeekers,
+                settings.maxSeekingProfessionPerArea(),
+                professionSeeks.size(),
+                settings.maxSeekingProfessionGlobal(),
+                0,
+                Integer.MAX_VALUE
+        );
+        if (earlyBlock != ProfessionQueuePolicy.StartBlock.NONE) {
+            return ProfessionSeekAttempt.retryAt(
+                    ProfessionQueuePolicy.retryAt(now, settings.professionRetryCooldownMillis())
+            );
+        }
+
+        // Reserve one of the existing local full-AI seats before waking this villager.
+        rebalancePriorityAround(villager.getLocation(), villager.getUniqueId());
+        VillagerPolicy.Density density = countNearby(villager.getLocation(), villager.getUniqueId());
+        ProfessionQueuePolicy.StartBlock finalBlock = ProfessionQueuePolicy.startBlock(
+                localSeekers,
+                settings.maxSeekingProfessionPerArea(),
+                professionSeeks.size(),
+                settings.maxSeekingProfessionGlobal(),
+                density.active(),
+                settings.maxActive()
+        );
+        if (finalBlock != ProfessionQueuePolicy.StartBlock.NONE) {
+            queuePriorityRebalance(villager.getLocation());
+            return ProfessionSeekAttempt.retryAt(
+                    ProfessionQueuePolicy.retryAt(now, settings.professionRetryCooldownMillis())
+            );
+        }
+
+        long deadline = ProfessionQueuePolicy.leaseDeadline(now, settings.professionSeekTimeoutMillis());
+        data.set(unassignedStateKey, PersistentDataType.BYTE, UNASSIGNED_SEEKING);
+        data.set(unassignedSeekDeadlineKey, PersistentDataType.LONG, deadline);
+        data.remove(unassignedRetryAfterKey);
+        professionSeeks.put(villager.getUniqueId(), new ProfessionSeekSession(villager.getUniqueId(), deadline));
+        enforceUnassignedSeekingState(villager);
+        return ProfessionSeekAttempt.started();
+    }
+
+    private void suspendProfessionSeek(Villager villager, long retryAtMillis) {
+        PersistentDataContainer data = villager.getPersistentDataContainer();
+        data.set(unassignedRetryAfterKey, PersistentDataType.LONG, retryAtMillis);
+        enforceUnassignedIdleState(villager, UNASSIGNED_WAITING);
+        queueProfessionSeek(villager, retryAtMillis);
+        queuePriorityRebalance(villager.getLocation());
+    }
+
+    private void closeAllProfessionSeeks(boolean restoreOriginalStates) {
+        long now = System.currentTimeMillis();
+        for (ProfessionSeekSession session : new ArrayList<>(professionSeeks.values())) {
+            Entity entity = plugin.getServer().getEntity(session.entityId);
+            if (!(entity instanceof Villager villager) || !villager.isValid()) {
+                professionSeeks.remove(session.entityId);
+                continue;
+            }
+            if (restoreOriginalStates) {
+                if (finishUnassignedManagement(villager)) {
+                    queuePriorityRebalance(villager.getLocation());
+                }
+            } else {
+                suspendProfessionSeek(villager, now);
+            }
+        }
+        if (restoreOriginalStates) {
+            professionSeeks.clear();
+        }
+    }
+
+    private int countProfessionSeeksAround(Location center, UUID excludedEntityId) {
+        World world = center.getWorld();
+        if (world == null) {
+            return 0;
+        }
+        int count = 0;
+        for (ProfessionSeekSession session : professionSeeks.values()) {
+            if (excludedEntityId != null && excludedEntityId.equals(session.entityId)) {
+                continue;
+            }
+            Entity entity = plugin.getServer().getEntity(session.entityId);
+            if (!(entity instanceof Villager villager)
+                    || !villager.isValid()
+                    || villager.getWorld() != world
+                    || !isActiveProfessionSeek(villager)) {
+                continue;
+            }
+            double deltaX = villager.getX() - center.getX();
+            double deltaZ = villager.getZ() - center.getZ();
+            if ((deltaX * deltaX) + (deltaZ * deltaZ) <= settings.radiusSquared()) {
+                count++;
+            }
+        }
+        return count;
+    }
+
+    private void queueProfessionSeek(Villager villager, long eligibleAtMillis) {
+        if (!villager.isValid() || !isManagedWorld(villager.getWorld()) || isNpc(villager)) {
+            return;
+        }
+        UUID entityId = villager.getUniqueId();
+        long scheduledAt = alignProfessionQueueTime(eligibleAtMillis);
+        ProfessionQueueEntry existing = queuedProfessionSeekers.get(entityId);
+        if (existing != null && existing.eligibleAtMillis <= scheduledAt) {
+            return;
+        }
+        ProfessionQueueEntry entry = new ProfessionQueueEntry(
+                entityId,
+                scheduledAt,
+                ensureAgeRank(villager),
+                professionQueueSequence++
+        );
+        queuedProfessionSeekers.put(entityId, entry);
+        professionQueue.add(entry);
+    }
+
+    private static long alignProfessionQueueTime(long requestedMillis) {
+        long safeRequestedMillis = Math.max(0L, requestedMillis);
+        long remainder = safeRequestedMillis % PROFESSION_DISPATCH_SLOT_MILLIS;
+        if (remainder == 0L) {
+            return safeRequestedMillis;
+        }
+        return safeRequestedMillis + (PROFESSION_DISPATCH_SLOT_MILLIS - remainder);
+    }
+
+    private void removeQueuedProfessionSeek(UUID entityId) {
+        queuedProfessionSeekers.remove(entityId);
+    }
+
+    private void queueMaturityCheck(Villager villager, long now) {
+        if (!villager.isValid()
+                || !settings.professionQueueEnabled()
+                || !settings.freezeEnabled()
+                || !settings.freezesBehavior()
+                || !isManagedWorld(villager.getWorld())
+                || isNpc(villager)
+                || villager.isAdult()) {
+            return;
+        }
+        long remainingTicks = Math.max(1L, -(long) villager.getAge());
+        long untilNextCheck = Math.min(MAX_MATURITY_RECHECK_MILLIS, remainingTicks * 50L);
+        long eligibleAt = ProfessionQueuePolicy.leaseDeadline(now, untilNextCheck);
+        UUID entityId = villager.getUniqueId();
+        MaturityQueueEntry existing = queuedMaturities.get(entityId);
+        if (existing != null && existing.eligibleAtMillis <= eligibleAt) {
+            return;
+        }
+        MaturityQueueEntry entry = new MaturityQueueEntry(entityId, eligibleAt, maturityQueueSequence++);
+        queuedMaturities.put(entityId, entry);
+        maturityQueue.add(entry);
+    }
+
+    private void removeQueuedMaturity(UUID entityId) {
+        queuedMaturities.remove(entityId);
+    }
+
+    private void compactProfessionQueueIfNeeded() {
+        long maximumHeapSize = ((long) queuedProfessionSeekers.size() * 2L)
+                + PROFESSION_QUEUE_COMPACTION_ALLOWANCE;
+        if (professionQueue.size() > maximumHeapSize) {
+            compactProfessionQueue();
+        }
+    }
+
+    private void compactProfessionQueue() {
+        professionQueue.clear();
+        professionQueue.addAll(queuedProfessionSeekers.values());
+    }
+
+    private void clearProfessionQueue() {
+        professionQueue.clear();
+        queuedProfessionSeekers.clear();
+    }
+
+    private void compactMaturityQueueIfNeeded() {
+        long maximumHeapSize = ((long) queuedMaturities.size() * 2L)
+                + PROFESSION_QUEUE_COMPACTION_ALLOWANCE;
+        if (maturityQueue.size() > maximumHeapSize) {
+            compactMaturityQueue();
+        }
+    }
+
+    private void compactMaturityQueue() {
+        maturityQueue.clear();
+        maturityQueue.addAll(queuedMaturities.values());
+    }
+
+    private void clearMaturityQueue() {
+        maturityQueue.clear();
+        queuedMaturities.clear();
+    }
+
+    private void compactLifecycleQueueIfNeeded() {
+        long maximumHeapSize = ((long) queuedLifecycles.size() * 2L)
+                + LIFECYCLE_QUEUE_COMPACTION_ALLOWANCE;
+        if (lifecycleQueue.size() > maximumHeapSize) {
+            compactLifecycleQueue();
+        }
+    }
+
+    private void compactLifecycleQueue() {
+        lifecycleQueue.clear();
+        lifecycleQueue.addAll(queuedLifecycles.values());
+    }
+
+    private void clearLifecycleQueue() {
+        lifecycleQueue.clear();
+        queuedLifecycles.clear();
     }
 
     private void queuePriorityRebalance(Location location) {
@@ -1004,9 +1793,21 @@ final class VillagerManager {
 
     void handleEntityUnload(Villager villager) {
         Location location = villager.getLocation();
-        boolean needsRebalance = needsArrivalProcessing(villager) || isActiveRestockWake(villager);
-        finishRestockWake(villager, true, System.currentTimeMillis());
-        removeQueuedRestock(villager.getUniqueId());
+        long now = System.currentTimeMillis();
+        boolean professionSeek = isActiveProfessionSeek(villager);
+        boolean needsRebalance = needsArrivalProcessing(villager)
+                || isActiveRestockWake(villager)
+                || professionSeek;
+        finishRestockWake(villager, true, now);
+        // Do not persist our low-AI state into an unloaded chunk. A future load event
+        // will enqueue ordinary children and Profession.NONE villagers again.
+        finishUnassignedManagement(villager);
+        UUID entityId = villager.getUniqueId();
+        professionSeeks.remove(entityId);
+        removeQueuedRestock(entityId);
+        removeQueuedProfessionSeek(entityId);
+        removeQueuedMaturity(entityId);
+        queuedLifecycles.remove(entityId);
         if (needsRebalance) {
             queuePriorityRebalance(location);
         }
@@ -1014,9 +1815,16 @@ final class VillagerManager {
 
     void handleEntityRemoved(Villager villager) {
         Location location = villager.getLocation();
-        boolean needsRebalance = hasManagedOrTradedState(villager) || isActiveRestockWake(villager);
-        restockWakes.remove(villager.getUniqueId());
-        removeQueuedRestock(villager.getUniqueId());
+        boolean needsRebalance = hasManagedOrTradedState(villager)
+                || isActiveRestockWake(villager)
+                || isActiveProfessionSeek(villager);
+        UUID entityId = villager.getUniqueId();
+        restockWakes.remove(entityId);
+        professionSeeks.remove(entityId);
+        removeQueuedRestock(entityId);
+        removeQueuedProfessionSeek(entityId);
+        removeQueuedMaturity(entityId);
+        queuedLifecycles.remove(entityId);
         if (needsRebalance) {
             queuePriorityRebalance(location);
         }
@@ -1272,6 +2080,48 @@ final class VillagerManager {
             long eligibleAtMillis,
             long sequence
     ) {
+    }
+
+    private enum ProfessionSeekOutcome {
+        STARTED,
+        RETRY,
+        DROP
+    }
+
+    private record ProfessionSeekAttempt(ProfessionSeekOutcome outcome, long retryAtMillis) {
+        private static ProfessionSeekAttempt started() {
+            return new ProfessionSeekAttempt(ProfessionSeekOutcome.STARTED, 0L);
+        }
+
+        private static ProfessionSeekAttempt retryAt(long retryAtMillis) {
+            return new ProfessionSeekAttempt(ProfessionSeekOutcome.RETRY, retryAtMillis);
+        }
+
+        private static ProfessionSeekAttempt drop() {
+            return new ProfessionSeekAttempt(ProfessionSeekOutcome.DROP, 0L);
+        }
+    }
+
+    private static final class ProfessionSeekSession {
+        private final UUID entityId;
+        private final long deadlineMillis;
+
+        private ProfessionSeekSession(UUID entityId, long deadlineMillis) {
+            this.entityId = entityId;
+            this.deadlineMillis = deadlineMillis;
+        }
+    }
+
+    private record ProfessionQueueEntry(UUID entityId, long eligibleAtMillis, long ageRankMillis, long sequence) {
+    }
+
+    private record MaturityQueueEntry(UUID entityId, long eligibleAtMillis, long sequence) {
+    }
+
+    private record LifecycleQueueEntry(UUID entityId, long eligibleAtMillis, long ageRankMillis, long sequence) {
+    }
+
+    record ProfessionTickResult(int lifecycleProcessed, int maturityProcessed, int started, int closed) {
     }
 
     record ScanResult(

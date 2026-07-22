@@ -71,9 +71,7 @@ final class VillagerListener implements Listener {
             }
         }
 
-        if (reason != CreatureSpawnEvent.SpawnReason.CURED && manager.needsArrivalProcessing(villager)) {
-            runNextEntityTick(villager, () -> manager.handleVillagerArrival(villager));
-        }
+        runNextEntityTick(villager, () -> manager.queueLifecycleProcessing(villager));
     }
 
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
@@ -90,7 +88,7 @@ final class VillagerListener implements Listener {
                     || manager.isNpc(villager)) {
                 continue;
             }
-            runNextEntityTick(villager, () -> manager.handleVillagerArrival(villager));
+            runNextEntityTick(villager, () -> manager.queueLifecycleProcessing(villager));
         }
     }
 
@@ -161,7 +159,7 @@ final class VillagerListener implements Listener {
         if (!manager.isPaused()
                 && manager.isManagedWorld(villager.getWorld())
                 && !manager.isNpc(villager)) {
-            runNextEntityTick(villager, () -> manager.handleVillagerArrival(villager));
+            runNextEntityTick(villager, () -> manager.queueLifecycleProcessing(villager));
         }
     }
 
@@ -176,8 +174,8 @@ final class VillagerListener implements Listener {
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     public void onEntitiesLoad(EntitiesLoadEvent event) {
         for (Entity entity : event.getEntities()) {
-            if (entity instanceof Villager villager && manager.needsArrivalProcessing(villager)) {
-                runNextEntityTick(villager, () -> manager.handleVillagerArrival(villager));
+            if (entity instanceof Villager villager) {
+                manager.queueLifecycleProcessing(villager);
             }
         }
     }

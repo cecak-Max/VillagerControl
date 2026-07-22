@@ -11,6 +11,7 @@ public final class VillagerControlPlugin extends JavaPlugin {
     private BukkitTask startupScanTask;
     private BukkitTask scanTask;
     private BukkitTask priorityTask;
+    private BukkitTask professionTask;
     private BukkitTask restockTask;
 
     @Override
@@ -93,6 +94,13 @@ public final class VillagerControlPlugin extends JavaPlugin {
             );
         }
 
+        professionTask = getServer().getScheduler().runTaskTimer(
+                this,
+                manager::tickProfessionDispatcher,
+                includeStartupScan ? 30L : 10L,
+                10L
+        );
+
         if (settings.restockEnabled() && settings.maxRestocksPerDay() > 0) {
             restockTask = getServer().getScheduler().runTaskTimer(
                     this,
@@ -121,6 +129,10 @@ public final class VillagerControlPlugin extends JavaPlugin {
         if (priorityTask != null) {
             priorityTask.cancel();
             priorityTask = null;
+        }
+        if (professionTask != null) {
+            professionTask.cancel();
+            professionTask = null;
         }
         if (restockTask != null) {
             restockTask.cancel();
