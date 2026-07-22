@@ -1,4 +1,4 @@
-# VillagerControl 1.1.0
+# VillagerControl 1.2.0
 # 修改后使用 /vlimit reload。不要使用 PlugMan 等插件热卸载本插件。
 
 # 只在这些世界处理普通村民。Citizens NPC 永远豁免。
@@ -18,7 +18,6 @@ limits:
   # 也不拦截 CUSTOM，避免 Citizens 或其他 NPC 插件被误伤。
   blocked-spawn-reasons:
     - BREEDING
-    - CURED
     - SPAWNER_EGG
     - DISPENSE_EGG
 
@@ -34,8 +33,8 @@ freeze:
   # 默认保留物理移动：村民仍可被水流、气泡柱、重力和活塞装置带动，
   # 但 disable-awareness 仍会关闭普通寻路。旧配置没有这一项时也默认开启。
   preserve-physical-movement: true
-  # 定期修正被其他插件重新打开的状态，只扫描已加载区块。
-  scan-interval-seconds: 300
+  # Set above 0 only when a periodic loaded-villager reconciliation is needed.
+  scan-interval-seconds: 0
 
 priority:
   # 每个 48 格范围内，只让年龄最老的村民保留完整 AI；其余只保留物理移动。
@@ -47,7 +46,7 @@ priority:
 
 restock:
   enabled: true
-  # 玩家把交易用完后会立即进入检查队列；区块加载和5分钟扫描会补漏。
+  # Sold-out villagers enter the queue immediately; trades and chunk loads cover normal recovery.
   max-restocks-per-minecraft-day: 2
   skip-while-player-is-trading: true
   # 原版村民工作时间，世界时间范围为 0-23999；短于 1200 Tick 的窗口会自动扩展。
@@ -60,7 +59,7 @@ restock:
   max-simultaneously-awake: 4
 
 notifications:
-  enabled: true
+  enabled: false
   nearby-player-radius: 32.0
   cooldown-seconds: 10
 
