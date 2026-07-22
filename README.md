@@ -38,16 +38,16 @@ redstone_world
 | 普通村民总数 | 24 | 满员后阻止指定来源的新村民进入该范围。 |
 | 正常 AI 村民 | 6 | 指同时拥有 AI 与感知的普通村民。 |
 | 优先级调度 | 每 10 Tick | 每次最多重算 4 个附近交易所。 |
-| 已加载村民扫描 | 每 300 秒 | 只扫描当前已加载的村民，用于修正状态。 |
+| 已加载村民扫描 | 启动后一次 | 默认不做周期全服扫描；管理员可按需执行 `/vlimit scan`。 |
 | 同时补货唤醒数 | 4 | 全服最多同时唤醒 4 只售罄村民。 |
 | 单村民每日补货次数 | 2 | 使用 Minecraft 游戏日计算。 |
 
-当区域达到总数或 AI 上限时，插件会拦截以下玩家可制造的新增来源：`BREEDING`、`CURED`、`SPAWNER_EGG`、`DISPENSE_EGG`。也会阻止村民被传送到已经满员的交易所。自然村庄生成和 `CUSTOM` 生成不会被本插件拦截。
+达到总数上限时，插件会阻止繁殖以及配置中的刷怪蛋来源；刷怪蛋也可能在正常 AI 名额已满时被阻止。僵尸村民治愈始终按原版规则放行，不受本插件的人数限制影响。也会阻止村民被传送到已经满员的交易所。自然村庄生成和 `CUSTOM` 生成不会被本插件拦截。
 
 ### 安装
 
 1. 完整停止服务器。
-2. 将 `VillagerControl-1.1.0.jar` 放入服务器的 `plugins` 文件夹，并删除旧版本的同名 JAR，避免重复加载。
+2. 将 `VillagerControl-1.2.0.jar` 放入服务器的 `plugins` 文件夹，并删除旧版本的同名 JAR，避免重复加载。
 3. 启动服务器。首次启动后会生成 `plugins/VillagerControl/config.yml`。
 4. 输入 `/vlimit status` 查看插件是否已加载、启用世界和当前统计。
 5. 输入 `/vlimit report` 查看已加载区块中普通村民最密集的前 10 个位置。
@@ -103,7 +103,7 @@ limits:
 
 freeze:
   preserve-physical-movement: true
-  scan-interval-seconds: 300
+  scan-interval-seconds: 0
 
 priority:
   rebalance-delay-ticks: 10
@@ -128,7 +128,7 @@ restock:
 - 不每 Tick 扫描全服实体。
 - 村民生成、死亡、交易、传送和区块加载时，只把附近交易所加入延迟队列。
 - 每 10 Tick 最多处理 4 个局部区域；重复事件会合并。
-- 每 300 秒只扫描已加载的村民，不会强制加载远方区块。
+- 默认只在启动后校验一次已加载村民；将 `scan-interval-seconds` 设为大于 `0` 的值时，才会开启可选的周期校验。
 - 补货队列按 20 Tick 检查，并受全服最多 4 只同时唤醒的上限保护。
 
 ### 移除与回滚
@@ -138,7 +138,7 @@ restock:
 1. 让各交易所所在区块处于已加载状态。
 2. 执行 `/vlimit restoreall`。
 3. 确认命令返回已恢复的数量后，完整停止服务器。
-4. 删除 `plugins/VillagerControl-1.1.0.jar`，再启动服务器。
+4. 删除 `plugins/VillagerControl-1.2.0.jar`，再启动服务器。
 
 插件正常停服时也会尝试恢复当前已加载且由它接管的村民。它不会改变原本就被其他插件关闭 AI 的实体。
 
@@ -150,7 +150,7 @@ restock:
 mvn clean package
 ```
 
-构建产物位于 `target/VillagerControl-1.1.0.jar`。源码中包含 5 个独立 self-test（年龄优先、局部重排、限制规则、补货规则、资源结构）；`v1.1.0` 发布前已执行这些验证，并在 Leaf 26.1.2 环境中确认可加载。
+构建产物位于 `target/VillagerControl-1.2.0.jar`。源码中包含 5 个独立 self-test（年龄优先、局部重排、限制规则、补货规则、资源结构）；`v1.2.0` 发布前已执行这些验证，并在 Leaf 26.1.2 环境中确认可加载。
 
 ### 许可证
 
@@ -190,16 +190,16 @@ redstone_world
 | Ordinary villager limit | 24 | New villagers from configured sources are blocked when the area is full. |
 | Normally-AI villager limit | 6 | A villager with both AI and awareness enabled. |
 | Priority dispatch | Every 10 ticks | At most 4 nearby trading halls are recalculated per dispatch. |
-| Loaded-villager scan | Every 300 seconds | Only currently loaded villagers are scanned to correct state. |
+| Loaded-villager scan | Once after startup | No periodic global scan by default; administrators can run `/vlimit scan` when needed. |
 | Concurrent restock wakeups | 4 | At most 4 sold-out villagers can be awake server-wide. |
 | Restocks per villager per Minecraft day | 2 | Counted using Minecraft game days. |
 
-At either local limit, the plugin blocks these player-creatable spawn reasons: `BREEDING`, `CURED`, `SPAWNER_EGG`, and `DISPENSE_EGG`. It also blocks villager teleports into a full trading hall. Natural village generation and `CUSTOM` spawns are not blocked.
+At the total cap, the plugin blocks breeding and configured spawn-egg sources. Spawn eggs can also be blocked when the normal-AI cap is full. Zombie-villager cures always follow vanilla rules and bypass this plugin's population limit. The plugin also blocks villager teleports into a full trading hall. Natural village generation and `CUSTOM` spawns are not blocked.
 
 ### Installation
 
 1. Fully stop the server.
-2. Put `VillagerControl-1.1.0.jar` in the server `plugins` folder and remove the old JAR with the same plugin, so it is not loaded twice.
+2. Put `VillagerControl-1.2.0.jar` in the server `plugins` folder and remove the old JAR with the same plugin, so it is not loaded twice.
 3. Start the server. The first startup creates `plugins/VillagerControl/config.yml`.
 4. Run `/vlimit status` to check that the plugin, enabled worlds, and counters are loaded.
 5. Run `/vlimit report` to see the 10 loaded locations with the most ordinary villagers.
@@ -255,7 +255,7 @@ limits:
 
 freeze:
   preserve-physical-movement: true
-  scan-interval-seconds: 300
+  scan-interval-seconds: 0
 
 priority:
   rebalance-delay-ticks: 10
@@ -280,7 +280,7 @@ The plugin is designed so villager limits do not become a new server-performance
 - No every-tick global entity scan.
 - Villager spawn, death, trading, teleport, and chunk-load events queue only nearby trading halls.
 - Up to four local areas are processed every 10 ticks; duplicate events are merged.
-- Every 300 seconds, only loaded villagers are scanned. Distant chunks are never force-loaded.
+- By default, loaded villagers are reconciled once after startup. A periodic reconciliation runs only when `scan-interval-seconds` is set above `0`.
 - The restock queue is checked every 20 ticks and is protected by a server-wide cap of four simultaneous wakeups.
 
 ### Removal and Rollback
@@ -290,7 +290,7 @@ Before removing the plugin, use the following sequence so villagers do not remai
 1. Keep each trading-hall chunk loaded.
 2. Run `/vlimit restoreall`.
 3. Confirm the restored count returned by the command, then fully stop the server.
-4. Remove `plugins/VillagerControl-1.1.0.jar` and start the server again.
+4. Remove `plugins/VillagerControl-1.2.0.jar` and start the server again.
 
 On a normal shutdown, the plugin also attempts to restore currently loaded villagers that it manages. It does not alter entities whose AI was originally disabled by another plugin.
 
@@ -302,7 +302,7 @@ Build requirements: JDK 25, Maven, and Paper API `26.1.2.build.74-stable`.
 mvn clean package
 ```
 
-The build output is `target/VillagerControl-1.1.0.jar`. The source contains five standalone self-tests for age priority, local rebalance, limit policy, restock policy, and resource structure. These checks were run before the `v1.1.0` release, and the plugin was confirmed to load on Leaf 26.1.2.
+The build output is `target/VillagerControl-1.2.0.jar`. The source contains five standalone self-tests for age priority, local rebalance, limit policy, restock policy, and resource structure. These checks were run before the `v1.2.0` release, and the plugin was confirmed to load on Leaf 26.1.2.
 
 ### License
 
