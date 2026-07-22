@@ -18,7 +18,7 @@ public final class ResourceSelfTest {
         Map<String, Object> config = load(resources.resolve("config.yml"));
 
         require("VillagerControl".equals(plugin.get("name")), "plugin name");
-        require("1.1.0".equals(plugin.get("version")), "plugin version");
+        require("1.2.0".equals(plugin.get("version")), "plugin version");
         require("cn.minekuai.villagercontrol.VillagerControlPlugin".equals(plugin.get("main")), "main class");
         require(plugin.containsKey("commands"), "commands section");
 
@@ -32,9 +32,12 @@ public final class ResourceSelfTest {
         require(number(limits.get("max-total-villagers")).intValue() == 24, "24 total cap");
         require(number(limits.get("max-active-ai-villagers")).intValue() == 6, "6 active cap");
         require(Boolean.TRUE.equals(limits.get("block-teleports-into-full-area")), "teleport limit");
+        require(!requireList(limits.get("blocked-spawn-reasons"), "blocked spawn reasons").contains("CURED"),
+                "cured villagers remain vanilla");
 
         Map<?, ?> freeze = requireMap(config.get("freeze"), "freeze section");
         require(Boolean.TRUE.equals(freeze.get("preserve-physical-movement")), "water transport preservation");
+        require(number(freeze.get("scan-interval-seconds")).intValue() == 0, "periodic scan disabled");
 
         Map<?, ?> priority = requireMap(config.get("priority"), "priority section");
         require(Boolean.TRUE.equals(priority.get("enabled")), "age priority enabled");
@@ -48,6 +51,9 @@ public final class ResourceSelfTest {
         require(number(restock.get("wake-timeout-seconds")).intValue() == 60, "wake timeout");
         require(number(restock.get("retry-cooldown-seconds")).intValue() == 300, "retry cooldown");
         require(number(restock.get("max-simultaneously-awake")).intValue() == 4, "wake cap");
+
+        Map<?, ?> notifications = requireMap(config.get("notifications"), "notifications section");
+        require(Boolean.FALSE.equals(notifications.get("enabled")), "notifications disabled by default");
         System.out.println("ResourceSelfTest: PASS");
     }
 
@@ -63,6 +69,11 @@ public final class ResourceSelfTest {
     private static Map<?, ?> requireMap(Object value, String name) {
         require(value instanceof Map<?, ?>, name);
         return (Map<?, ?>) value;
+    }
+
+    private static List<?> requireList(Object value, String name) {
+        require(value instanceof List<?>, name);
+        return (List<?>) value;
     }
 
     private static Number number(Object value) {

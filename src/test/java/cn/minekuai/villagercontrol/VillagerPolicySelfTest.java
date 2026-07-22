@@ -1,5 +1,7 @@
 package cn.minekuai.villagercontrol;
 
+import org.bukkit.event.entity.CreatureSpawnEvent.SpawnReason;
+
 public final class VillagerPolicySelfTest {
     private VillagerPolicySelfTest() {
     }
@@ -10,6 +12,11 @@ public final class VillagerPolicySelfTest {
         expect(VillagerPolicy.Denial.ACTIVE_LIMIT, 12, 6, true);
         expect(VillagerPolicy.Denial.NONE, 12, 6, false);
         expect(VillagerPolicy.Denial.TOTAL_LIMIT, 24, 6, false);
+        expectBreeding(VillagerPolicy.Denial.NONE, 23, 6);
+        expectBreeding(VillagerPolicy.Denial.TOTAL_LIMIT, 24, 0);
+        if (!ControlSettings.mustBypassPopulationLimit(SpawnReason.CURED)) {
+            throw new AssertionError("Cured villagers must bypass population limits");
+        }
 
         boolean rejected = false;
         try {
@@ -38,6 +45,16 @@ public final class VillagerPolicySelfTest {
         );
         if (actual != expected) {
             throw new AssertionError("Expected " + expected + " but got " + actual);
+        }
+    }
+
+    private static void expectBreeding(VillagerPolicy.Denial expected, int total, int active) {
+        VillagerPolicy.Denial actual = VillagerPolicy.decideForBreeding(
+                new VillagerPolicy.Density(total, active),
+                24
+        );
+        if (actual != expected) {
+            throw new AssertionError("Expected breeding " + expected + " but got " + actual);
         }
     }
 }
