@@ -16,6 +16,7 @@ import org.bukkit.event.entity.EntityDeathEvent;
 import org.bukkit.event.entity.EntityPortalEvent;
 import org.bukkit.event.entity.EntityTeleportEvent;
 import org.bukkit.event.entity.EntityTransformEvent;
+import org.bukkit.event.entity.VillagerCareerChangeEvent;
 import org.bukkit.event.entity.VillagerReplenishTradeEvent;
 import org.bukkit.event.world.EntitiesLoadEvent;
 import org.bukkit.event.world.EntitiesUnloadEvent;
@@ -41,10 +42,9 @@ final class VillagerListener implements Listener {
             return;
         }
 
-        VillagerPolicy.Denial denial = manager.checkIncoming(child);
+        VillagerPolicy.Denial denial = manager.checkIncomingForBreeding(child);
         if (denial != VillagerPolicy.Denial.NONE) {
             event.setCancelled(true);
-            manager.notifyDenied(child.getLocation(), denial, false, child.getUniqueId());
         }
     }
 
@@ -57,27 +57,29 @@ final class VillagerListener implements Listener {
             return;
         }
 
-        if (manager.settings().blocks(event.getSpawnReason())) {
-            VillagerPolicy.Denial denial = manager.checkIncoming(villager);
+        CreatureSpawnEvent.SpawnReason reason = event.getSpawnReason();
+        if (manager.settings().blocks(reason)) {
+            VillagerPolicy.Denial denial = reason == CreatureSpawnEvent.SpawnReason.BREEDING
+                    ? manager.checkIncomingForBreeding(villager)
+                    : manager.checkIncoming(villager);
             if (denial != VillagerPolicy.Denial.NONE) {
                 event.setCancelled(true);
-                manager.notifyDenied(villager.getLocation(), denial, false, villager.getUniqueId());
+                if (reason != CreatureSpawnEvent.SpawnReason.BREEDING) {
+                    manager.notifyDenied(villager.getLocation(), denial, false, villager.getUniqueId());
+                }
                 return;
             }
         }
 
-        runNextEntityTick(villager, () -> {
-            manager.recordVillagerArrival(villager);
-            manager.processVillager(villager);
-        });
+        if (reason != CreatureSpawnEvent.SpawnReason.CURED && manager.needsArrivalProcessing(villager)) {
+            runNextEntityTick(villager, () -> manager.handleVillagerArrival(villager));
+        }
     }
 
-    @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
-    public void onTransform(EntityTransformEvent event) {
+    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
+    public void onCuredVillager(EntityTransformEvent event) {
         if (manager.isPaused()
-                || event.getTransformReason() != EntityTransformEvent.TransformReason.CURED
-                || !manager.settings().blocks(CreatureSpawnEvent.SpawnReason.CURED)
-                || manager.isNpc(event.getEntity())) {
+                || event.getTransformReason() != EntityTransformEvent.TransformReason.CURED) {
             return;
         }
 
@@ -88,12 +90,7 @@ final class VillagerListener implements Listener {
                     || manager.isNpc(villager)) {
                 continue;
             }
-            VillagerPolicy.Denial denial = manager.checkIncoming(villager);
-            if (denial != VillagerPolicy.Denial.NONE) {
-                event.setCancelled(true);
-                manager.notifyDenied(villager.getLocation(), denial, false, villager.getUniqueId());
-                return;
-            }
+            runNextEntityTick(villager, () -> manager.handleVillagerArrival(villager));
         }
     }
 
@@ -158,6 +155,16 @@ final class VillagerListener implements Listener {
         }
     }
 
+    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
+    public void onCareerChange(VillagerCareerChangeEvent event) {
+        Villager villager = event.getEntity();
+        if (!manager.isPaused()
+                && manager.isManagedWorld(villager.getWorld())
+                && !manager.isNpc(villager)) {
+            runNextEntityTick(villager, () -> manager.handleVillagerArrival(villager));
+        }
+    }
+
     @EventHandler(priority = EventPriority.MONITOR)
     public void onReplenish(VillagerReplenishTradeEvent event) {
         if (event.getEntity() instanceof Villager villager
@@ -169,11 +176,8 @@ final class VillagerListener implements Listener {
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     public void onEntitiesLoad(EntitiesLoadEvent event) {
         for (Entity entity : event.getEntities()) {
-            if (entity instanceof Villager villager) {
-                runNextEntityTick(villager, () -> {
-                    manager.recordVillagerArrival(villager);
-                    manager.processVillager(villager);
-                });
+            if (entity instanceof Villager villager && manager.needsArrivalProcessing(villager)) {
+                runNextEntityTick(villager, () -> manager.handleVillagerArrival(villager));
             }
         }
     }

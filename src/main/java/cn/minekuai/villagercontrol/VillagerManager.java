@@ -172,6 +172,12 @@ final class VillagerManager {
             restore(villager);
             return;
         }
+        // An unassigned villager needs normal awareness to find and claim a workstation.
+        if (villager.getProfession() == Villager.Profession.NONE) {
+            data.remove(tradedKey);
+            restore(villager);
+            return;
+        }
         if (isTrue(data, managedKey)) {
             ensureAgeRank(villager);
             if (!settings.freezeEnabled() || !settings.freezeAfterFirstTrade()) {
@@ -350,7 +356,9 @@ final class VillagerManager {
             if (!isManagedWorld(world)) {
                 if (applyFreeze) {
                     for (Villager villager : world.getEntitiesByClass(Villager.class)) {
-                        processVillager(villager);
+                        if (isTrue(villager.getPersistentDataContainer(), managedKey)) {
+                            restore(villager);
+                        }
                     }
                 }
                 continue;
@@ -480,10 +488,35 @@ final class VillagerManager {
         }
     }
 
-    void handlePostTeleport(Villager villager, Location previousLocation) {
-        queuePriorityRebalance(previousLocation);
+    private boolean hasManagedOrTradedState(Villager villager) {
+        if (isNpc(villager)) {
+            return false;
+        }
+        PersistentDataContainer data = villager.getPersistentDataContainer();
+        return isTrue(data, managedKey) || isTrue(data, tradedKey) || isTraded(villager);
+    }
+
+    boolean needsArrivalProcessing(Villager villager) {
+        return villager.isValid() && hasManagedOrTradedState(villager);
+    }
+
+    void handleVillagerArrival(Villager villager) {
+        if (!needsArrivalProcessing(villager)) {
+            return;
+        }
+        recordVillagerArrival(villager);
         processVillager(villager);
-        queuePriorityRebalance(villager.getLocation());
+    }
+
+    void handlePostTeleport(Villager villager, Location previousLocation) {
+        boolean needsReconciliation = needsArrivalProcessing(villager);
+        if (needsReconciliation) {
+            queuePriorityRebalance(previousLocation);
+        }
+        processVillager(villager);
+        if (needsReconciliation) {
+            queuePriorityRebalance(villager.getLocation());
+        }
     }
 
     private long ensureAgeRank(Villager villager) {
@@ -689,6 +722,11 @@ final class VillagerManager {
 
     VillagerPolicy.Denial checkIncoming(Villager incoming) {
         return checkIncomingAt(incoming, incoming.getLocation());
+    }
+
+    VillagerPolicy.Denial checkIncomingForBreeding(Villager incoming) {
+        VillagerPolicy.Density density = countNearby(incoming.getLocation(), incoming.getUniqueId());
+        return VillagerPolicy.decideForBreeding(density, settings.maxTotal());
     }
 
     VillagerPolicy.Denial checkIncomingAt(Villager incoming, Location destination) {
@@ -966,16 +1004,22 @@ final class VillagerManager {
 
     void handleEntityUnload(Villager villager) {
         Location location = villager.getLocation();
+        boolean needsRebalance = needsArrivalProcessing(villager) || isActiveRestockWake(villager);
         finishRestockWake(villager, true, System.currentTimeMillis());
         removeQueuedRestock(villager.getUniqueId());
-        queuePriorityRebalance(location);
+        if (needsRebalance) {
+            queuePriorityRebalance(location);
+        }
     }
 
     void handleEntityRemoved(Villager villager) {
         Location location = villager.getLocation();
+        boolean needsRebalance = hasManagedOrTradedState(villager) || isActiveRestockWake(villager);
         restockWakes.remove(villager.getUniqueId());
         removeQueuedRestock(villager.getUniqueId());
-        queuePriorityRebalance(location);
+        if (needsRebalance) {
+            queuePriorityRebalance(location);
+        }
     }
 
     private boolean finishRestockWake(Villager villager, boolean applyCooldown, long now) {

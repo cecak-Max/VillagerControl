@@ -32,4 +32,8 @@ final class VillagerPolicy {
         }
         return Denial.NONE;
     }
+
+    static Denial decideForBreeding(Density current, int maxTotal) {
+        return current.total() >= maxTotal ? Denial.TOTAL_LIMIT : Denial.NONE;
+    }
 }

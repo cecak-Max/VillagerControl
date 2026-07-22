@@ -91,8 +91,8 @@ record ControlSettings(
         }
 
         long scanSeconds = clamp(
-                config.getLong("freeze.scan-interval-seconds", 300L),
-                30L,
+                config.getLong("freeze.scan-interval-seconds", 0L),
+                0L,
                 3600L,
                 "freeze.scan-interval-seconds",
                 logger
@@ -204,7 +204,7 @@ record ControlSettings(
                 wakeTimeoutSeconds * 1000L,
                 retryCooldownSeconds * 1000L,
                 maxAwake,
-                config.getBoolean("notifications.enabled", true),
+                config.getBoolean("notifications.enabled", false),
                 notificationRadius,
                 cooldownSeconds * 1000L,
                 config.getString("messages.prefix", "&8[&6VillagerControl&8] &r"),
@@ -219,7 +219,12 @@ record ControlSettings(
     }
 
     boolean blocks(SpawnReason reason) {
-        return blockedSpawnReasons.contains(reason);
+        return !mustBypassPopulationLimit(reason) && blockedSpawnReasons.contains(reason);
+    }
+
+    static boolean mustBypassPopulationLimit(SpawnReason reason) {
+        // A cure replaces a zombie villager; it must never be treated as a new villager.
+        return reason == SpawnReason.CURED;
     }
 
     double radiusSquared() {

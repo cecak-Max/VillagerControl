@@ -8,6 +8,7 @@ import org.bukkit.scheduler.BukkitTask;
 public final class VillagerControlPlugin extends JavaPlugin {
     private ControlSettings settings;
     private VillagerManager manager;
+    private BukkitTask startupScanTask;
     private BukkitTask scanTask;
     private BukkitTask priorityTask;
     private BukkitTask restockTask;
@@ -29,7 +30,7 @@ public final class VillagerControlPlugin extends JavaPlugin {
         command.setExecutor(commandHandler);
         command.setTabCompleter(commandHandler);
 
-        scheduleTasks();
+        scheduleTasks(true);
         getLogger().info("VillagerControl enabled for worlds: " + String.join(", ", settings.enabledWorlds()));
         getLogger().info("Limits: radius=" + settings.radius()
                 + ", total=" + settings.maxTotal()
@@ -50,23 +51,38 @@ public final class VillagerControlPlugin extends JavaPlugin {
         ControlSettings next = ControlSettings.load(this);
         manager.updateSettings(next);
         settings = next;
-        scheduleTasks();
+        scheduleTasks(false);
         return manager.scanLoaded();
     }
 
-    private void scheduleTasks() {
+    private void scheduleTasks(boolean includeStartupScan) {
         cancelTasks();
-        scanTask = getServer().getScheduler().runTaskTimer(
-                this,
-                () -> {
-                    VillagerManager.ScanResult result = manager.scanLoaded();
-                    if (result.newlyFrozen() > 0) {
-                        getLogger().info("Scan froze " + result.newlyFrozen() + " newly traded villagers.");
-                    }
-                },
-                20L,
-                settings.scanIntervalTicks()
-        );
+        if (includeStartupScan) {
+            startupScanTask = getServer().getScheduler().runTaskLater(
+                    this,
+                    () -> {
+                        VillagerManager.ScanResult result = manager.scanLoaded();
+                        if (result.newlyFrozen() > 0) {
+                            getLogger().info("Scan froze " + result.newlyFrozen() + " newly traded villagers.");
+                        }
+                    },
+                    20L
+            );
+        }
+
+        if (settings.scanIntervalTicks() > 0L) {
+            scanTask = getServer().getScheduler().runTaskTimer(
+                    this,
+                    () -> {
+                        VillagerManager.ScanResult result = manager.scanLoaded();
+                        if (result.newlyFrozen() > 0) {
+                            getLogger().info("Scan froze " + result.newlyFrozen() + " newly traded villagers.");
+                        }
+                    },
+                    settings.scanIntervalTicks(),
+                    settings.scanIntervalTicks()
+            );
+        }
 
         if (settings.agePriorityEnabled()) {
             priorityTask = getServer().getScheduler().runTaskTimer(
@@ -94,6 +110,10 @@ public final class VillagerControlPlugin extends JavaPlugin {
     }
 
     private void cancelTasks() {
+        if (startupScanTask != null) {
+            startupScanTask.cancel();
+            startupScanTask = null;
+        }
         if (scanTask != null) {
             scanTask.cancel();
             scanTask = null;
